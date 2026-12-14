@@ -14,7 +14,7 @@ import numpy as np
 from services.id_card import ekyc
 from services.id_card.ekyc import (
     STAGE_CONFIDENCE, STAGE_DECODE, STAGE_DETECT, STAGE_GEOMETRY,
-    analyze_corners, card_aspect, landscape_quad, order_corners,
+    analyze_corners, card_aspect, heatmap_argmax_px, landscape_quad, order_corners,
     orient_card_by_face, process_id_card, validate_quad, _rectify,
 )
 
@@ -215,3 +215,63 @@ def test_orient_card_by_face_leaves_image_alone_when_no_face():
     img = np.zeros((404, 640, 3), np.uint8)
     out, rot, score = orient_card_by_face(img, MarkerMTCNN())
     assert rot == 0 and score == 0.0 and out is img
+
+
+# ---- heatmap argmax --------------------------------------------------------
+
+def test_heatmap_argmax_px_maps_cells_to_pixels():
+    hm = np.zeros((2, 20, 32), np.float32)
+    hm[0, 0, 0] = 1.0          # top-left cell
+    hm[1, 19, 31] = 1.0        # bottom-right cell
+    px = heatmap_argmax_px(hm, 640, 400)
+    assert np.allclose(px[0], [0.5 / 32 * 640, 0.5 / 20 * 400])
+    assert np.allclose(px[1], [31.5 / 32 * 640, 19.5 / 20 * 400])
+
+
+def test_pipeline_reports_dsnt_vs_argmax_gap():
+    r = process_id_card(jpeg_bytes(), FakeDetector(GOOD_QUAD, [0.4] * 4))
+    assert len(r.metadata["dsnt_argmax_gap_pct"]) == 4 and len(r.metadata["argmax_px"]) == 4
+
+
+# ---- eval script variants ----------------------------------------------------
+
+def test_eval_variants_finds_the_treatment_the_model_prefers():
+    from scripts.eval_id_detector import evaluate_variants
+
+    class PortraitLover:                      # confident only on portrait inputs
+        input_size, confidence_threshold = (256, 160), 0.15
+        def detect(self, img):
+            h, w = img.shape[:2]
+            conf = 0.3 if h > w else 0.02
+            return FakeKP(GOOD_QUAD * np.array([w / 800, h / 600], np.float32), [conf] * 4, (w, h))
+
+    with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as o:
+        cv2.imwrite(f"{d}/a.jpg", np.full((600, 800, 3), 120, np.uint8))     # landscape photo
+        summary = evaluate_variants(PortraitLover(), [Path(d) / "a.jpg"], Path(o))
+        assert summary["rot90"]["corners_over_gate"] == 4 and summary["stretch"]["corners_over_gate"] == 0
+        assert summary["rot90"]["mean_conf_x"] > summary["stretch"]["mean_conf_x"]
+        assert sum(m["wins"] for m in summary.values()) == 1
+        assert len(list(Path(o).glob("*_overlay.jpg"))) == 1
+
+
+# ---- synthetic probe -----------------------------------------------------------
+
+def test_synthetic_probe_separates_a_real_detector_from_a_fixed_prior():
+    from scripts.probe_id_detector import make_synthetic, run_probe
+    data = make_synthetic(30, seed=3)
+    truth = {id(img): q for img, q in data}
+    for img, q in data:                                   # generator contract
+        assert cv2.isContourConvex(q.reshape(-1, 1, 2)) and (q >= 0).all()
+
+    class Perfect:
+        def detect(self, img):
+            return FakeKP(truth[id(img)][[0, 1, 3, 2]], [0.3] * 4, (600, 800))
+
+    class Prior:
+        def detect(self, img):
+            return FakeKP(np.array([[90, 110], [510, 110], [100, 690], [500, 690]], np.float32), [0.03] * 4, (600, 800))
+
+    good, bad = run_probe(Perfect(), data), run_probe(Prior(), data)
+    assert good["median_err_pct"] < 1 and good["within_3pct"] == 1.0 and good["r_cx"] > 0.99
+    assert bad["within_6pct"] == 0.0 and abs(bad["r_cx"]) < 0.1
+    assert abs(bad["median_err_pct"] - bad["prior_err_pct"]) < 1e-6

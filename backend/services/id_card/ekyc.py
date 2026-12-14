@@ -324,6 +324,20 @@ def validate_quad(q: np.ndarray, width: int, height: int) -> Optional[str]:
     return None
 
 
+def heatmap_argmax_px(heatmaps: np.ndarray, width: int, height: int) -> np.ndarray:
+    """
+    Pixel position of each channel's strongest heatmap cell, shape (C, 2).
+
+    Compare with the DSNT coordinate: DSNT is the *expectation* of the heatmap,
+    the argmax is its *mode*. A large gap means the heatmap spreads weight over
+    several places and the expectation lands between them. The mapping uses
+    cell centres, so gaps under ~2% of the image diagonal are just convention.
+    """
+    c, hh, hw = heatmaps.shape
+    rows, cols = np.divmod(heatmaps.reshape(c, -1).argmax(axis=1), hw)
+    return np.stack([(cols + 0.5) / hw * width, (rows + 0.5) / hh * height], axis=1).astype(np.float32)
+
+
 def analyze_corners(coords: np.ndarray, width: int, height: int) -> Tuple[np.ndarray, Optional[str]]:
     """Order raw detector coords, normalise to landscape, and validate."""
     quad = landscape_quad(order_corners(coords))
@@ -442,6 +456,12 @@ def _write_debug_overlay(
             cv2.circle(vis, (int(x), int(y)), thick * 4, color, -1)
             cv2.putText(vis, f"{i}:{conf:.3f}", (int(x) + 8, int(y) - 8),
                         cv2.FONT_HERSHEY_SIMPLEX, max(0.6, w / 1600), color, thick)
+        # Hollow square = heatmap argmax (mode); line joins it to the DSNT point (mean).
+        for i, (px, dsnt) in enumerate(zip(heatmap_argmax_px(keypoints.heatmaps, w, h), keypoints.coords)):
+            color = _CHANNEL_COLORS[i % len(_CHANNEL_COLORS)]
+            cv2.line(vis, (int(dsnt[0]), int(dsnt[1])), (int(px[0]), int(px[1])), color, max(1, thick // 2))
+            r = thick * 5
+            cv2.rectangle(vis, (int(px[0]) - r, int(px[1]) - r), (int(px[0]) + r, int(px[1]) + r), color, thick)
         label = "OK" if verdict is None else f"REJECT: {verdict}"
         cv2.putText(vis, label, (10, 30), cv2.FONT_HERSHEY_SIMPLEX, max(0.7, w / 1400),
                     (255, 255, 0), thick)
@@ -531,11 +551,15 @@ def process_id_card(
         "aspect": round(card_aspect(quad), 3),
         "quad": quad.round(1).tolist(),
     }
+    peaks = heatmap_argmax_px(keypoints.heatmaps, w, h)
+    diag = float(np.hypot(w, h))
     meta = {
         "request_id": request_id,
         "input_size": (w, h),
         "confidences": [round(float(c), 5) for c in keypoints.confidence],
         "geometry": geometry,
+        "argmax_px": peaks.round(1).tolist(),
+        "dsnt_argmax_gap_pct": (100 * np.linalg.norm(keypoints.coords - peaks, axis=1) / diag).round(1).tolist(),
     }
 
     log.debug(
@@ -551,7 +575,8 @@ def process_id_card(
             f"Low-confidence keypoints: {invalid}. "
             "Ensure the ID card is fully visible, well-lit, and not occluded."
         )
-        log.info("eKYC validation failed: %s (geometry: %s)", msg, verdict or "ok")
+        log.info("eKYC validation failed: %s (geometry: %s; dsnt-vs-argmax gap %% of diagonal: %s)",
+                 msg, verdict or "ok", meta["dsnt_argmax_gap_pct"])
         if debug_dir:
             _write_debug_overlay(debug_dir, request_id, image_np, keypoints, quad, verdict)
         meta["elapsed_ms"] = elapsed()

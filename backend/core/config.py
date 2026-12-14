@@ -106,15 +106,33 @@ class Settings(BaseSettings):
     # =========================================================================
     # Model Paths
     # =========================================================================
+    id_detector_allow_candidate: bool = Field(
+        default=False,
+        description=(
+            "DEVELOPMENT ONLY. Allow an ID detector checkpoint whose saved "
+            "policy is not approved for integration (for example one trained "
+            "without Kenyan data) to load. Off by default: an unapproved "
+            "checkpoint is refused at startup. Never enable in production."
+        ),
+    )
 
     id_detector_checkpoint: Path = Field(
         default=WEIGHTS_DIR / "id_detector.pt",
-        description=(
-            "PyTorch checkpoint for the DSNT-based ID card keypoint detector. "
-            "Must contain keys: model_state_dict, keypoint_names, input_size. "
-            "Replaces the deprecated frozen_model.pb TF1 frozen graph."
-        ),
+        description="PyTorch checkpoint for the ID card keypoint detector.",
     )
+
+    shape_predictor_path: Path = Field(
+        default=WEIGHTS_DIR / "shape_predictor_68_face_landmarks.dat",
+        description="dlib 68-point facial landmark predictor (.dat file).",
+    )
+
+    emotion_weights_path: Path = Field(
+        default=WEIGHTS_DIR / "emotion_weights.pt",
+        description="PyTorch weights for the emotion classification head.",
+    )
+    # =========================================================================
+    # Version Metadata
+    # =========================================================================
 
     shape_predictor_path: Path = Field(
         default=WEIGHTS_DIR / "shape_predictor_68_face_landmarks.dat",

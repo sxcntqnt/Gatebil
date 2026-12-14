@@ -361,6 +361,7 @@ def _generate_bounding_box(
     return boundingbox, image_inds
 
 
+
 def _nms_numpy(
     boxes: np.ndarray,
     scores: np.ndarray,
@@ -368,47 +369,65 @@ def _nms_numpy(
     method: str,
 ) -> np.ndarray:
     """
-    Non-Maximum Suppression in numpy.
+    Non-Maximum Suppression using NumPy.
 
-    Used only for the final ONet stage where 'Min' IoU strategy is needed.
-    torchvision.ops.batched_nms uses the union-IoU strategy, which is too
-    aggressive for the final stage landmark-preserving NMS.
-
-    Parameters
-    ----------
-    method : str
-        'Min' — IoU denominator is min(area_i, area_j).
-        Anything else — standard union IoU.
+    'Min' uses minimum-area IoU.
+    Otherwise, standard union IoU is used.
     """
-    if boxes.size == 0:
-        return np.empty((0,), dtype=np.int16)
 
-    x1, y1, x2, y2 = boxes[:, 0], boxes[:, 1], boxes[:, 2], boxes[:, 3]
+    if boxes.size == 0:
+        return np.empty((0,), dtype=np.int64)
+
+    x1, y1, x2, y2 = (
+        boxes[:, 0],
+        boxes[:, 1],
+        boxes[:, 2],
+        boxes[:, 3],
+    )
+
     area = (x2 - x1 + 1) * (y2 - y1 + 1)
 
     order = np.argsort(scores)
-    pick = np.zeros(len(scores), dtype=np.int16)
+
+    pick = np.zeros(len(scores), dtype=np.int64)
     counter = 0
 
     while order.size > 0:
         i = order[-1]
+
         pick[counter] = i
         counter += 1
+
+        # Exclude the selected candidate from further comparisons.
         idx = order[:-1]
+
+        if idx.size == 0:
+            break
 
         xx1 = np.maximum(x1[i], x1[idx])
         yy1 = np.maximum(y1[i], y1[idx])
         xx2 = np.minimum(x2[i], x2[idx])
         yy2 = np.minimum(y2[i], y2[idx])
 
-        inter = np.maximum(0.0, xx2 - xx1 + 1) * np.maximum(0.0, yy2 - yy1 + 1)
+        inter = (
+            np.maximum(0.0, xx2 - xx1 + 1)
+            * np.maximum(0.0, yy2 - yy1 + 1)
+        )
 
-        if method == 'Min':
-            iou = inter / np.minimum(area[i], area[idx])
+        if method == "Min":
+            denominator = np.minimum(area[i], area[idx])
         else:
-            iou = inter / (area[i] + area[idx] - inter)
+            denominator = area[i] + area[idx] - inter
 
-        order = order[iou <= threshold]
+        iou = np.divide(
+            inter,
+            denominator,
+            out=np.zeros_like(inter, dtype=np.float64),
+            where=denominator > 0,
+        )
+
+        # IMPORTANT: Apply the mask to idx, not order.
+        order = idx[iou <= threshold]
 
     return pick[:counter]
 

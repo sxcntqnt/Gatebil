@@ -62,6 +62,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from core.config import settings
 from core.exceptions import register_exception_handlers
 from core.loggin import configure_logging
+from model.id_detector_v2 import V2Detector
+
 
 log = logging.getLogger(__name__)
 
@@ -149,12 +151,14 @@ def _load_models(app: FastAPI, device: torch.device) -> None:
     # warmup() pre-compiles CUDA kernels so the first real request
     # does not bear the kernel compilation overhead (~200-400ms on GPU).
     log.info("loading IDDetector (PyTorch) …")
-    from model.id_detector import IDDetector
+    from model.id_detector_v2 import V2Detector
 
-    app.state.id_detector = IDDetector.from_checkpoint(
+
+    app.state.id_detector = V2Detector.from_checkpoint(
         checkpoint_path=settings.id_detector_checkpoint,
         device=device,
-    confidence_threshold=settings.id_detector_confidence_threshold,
+        confidence_threshold=settings.id_detector_confidence_threshold,
+        allow_unapproved=settings.id_detector_allow_candidate,
     )
 
     app.state.id_detector.warmup()
